@@ -1,0 +1,7 @@
+FROM python:3.13-slim
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
+RUN apt-get update && apt-get install -y --no-install-recommends chromium ffmpeg fonts-liberation ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir playwright==1.55.0 Pillow==11.3.0 \
+    && python -m playwright install ffmpeg
+ENV HOME=/tmp
