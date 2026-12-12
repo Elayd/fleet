@@ -60,3 +60,11 @@ unexpected files first, including ignored build output. Prefer /tmp for scratch
 files. Docker errors always halt the requested operation. These commands do not
 sandbox the Mac-side Codex process. Worker instructions must route every project
 operation through the launcher.
+
+Approvals are pinned by SHA-256 at dispatch. Changing or deleting an approval
+prevents queued starts, retries and integration. Restore the exact file before
+retry. The ticket branch must still descend from the approved base.
+
+For the host visual helper, `with lane.external_slot():` reserves a slot for
+one Docker process and schedules waiting lanes on exit. Finish unused lanes
+before starting helpers. The helper waits for a slot when all slots are busy.

@@ -20,15 +20,21 @@ if ./lane.py start "$repo" ONE unapproved; then exit 1; fi
 a=$(./lane.py start "$repo" ONE a --approval "$tmp/ONE.json" | id)
 b=$(./lane.py start "$repo" ONE b --approval "$tmp/ONE.json" | id)
 c=$(./lane.py start "$repo" TWO c --approval "$tmp/TWO.json" | id)
+e=$(./lane.py start "$repo" TWO queued --approval "$tmp/TWO.json" | id)
+printf ' ' >> "$tmp/TWO.json"
 d=$(./lane.py start "$repo" TWO review --read-only | id)
 ./lane.py status "$d" | grep -q '"status": "queued"'
 ./lane.py exec "$a" -- sh -ec 'test ! -S /var/run/docker.sock; echo a > a'
 printf 'b\n' | ./lane.py exec "$a" -- sh -ec 'cat > streamed; grep -q b streamed'
 ./lane.py exec "$b" -- sh -ec 'test ! -e a; echo b > b'
 if ./lane.py exec "$c" -- sh -ec 'echo c > c; exit 7'; then exit 1; fi
+./lane.py status "$e" | grep -q "Approval changed"
+printf '{"approved":true,"base":"%s","ticket":"TWO","repo":"%s"}\n' "$base" "$repo" > "$tmp/TWO.json"
 ./lane.py status "$c" | grep -q '"status": "failed"'
 ./lane.py exec "$d" -- sh -ec 'test ! -e c; ! touch cannot-write'
 ./lane.py finish "$d" >/dev/null
+./lane.py retry "$e" >/dev/null
+./lane.py integrate "$e" >/dev/null
 ./lane.py retry "$c" >/dev/null
 ./lane.py exec "$c" -- test -f c
 for lane in "$a" "$b" "$c"; do ./lane.py integrate "$lane" >/dev/null; done
@@ -39,7 +45,7 @@ v=$(./lane.py start "$repo" TWO verify --read-only | id)
 test "$(git -C "$repo" rev-parse HEAD)" = "$base"
 test "$(git -C "$repo" worktree list | wc -l | tr -d ' ')" = 1
 test -z "$(git -C "$repo" branch --list 'fleet-lane/*')"
-for lane in "$a" "$b" "$c" "$d" "$v"; do
+for lane in "$a" "$b" "$c" "$d" "$e" "$v"; do
     ./lane.py status "$lane" | grep -q '"status": "cleaned"'
     test -z "$(docker ps -aq --filter "label=dev.fleet.lane=$lane")"
 done

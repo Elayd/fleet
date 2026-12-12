@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -81,9 +82,14 @@ def create(args):
     base = args.base or (siblings[0]["base"] if siblings else "HEAD")
     base = git(repo, "rev-parse", "--verify", "--end-of-options", base + "^{commit}")
     require(not siblings or siblings[0]["base"] == base, "Ticket base mismatch")
+    approval_fields = {}
     if not args.read_only:
         require(args.approval, "Writable lanes require --approval FILE")
-        approval = json.loads(Path(args.approval).read_text())
+        path = Path(args.approval).resolve()
+        raw = path.read_bytes()
+        approval_fields = {"approval_path": str(path),
+                           "approval_sha256": hashlib.sha256(raw).hexdigest()}
+        approval = json.loads(raw)
         require(approval.get("approved") is True and approval.get("repo") == repo and
                 approval.get("base") == base and approval.get("ticket") == ticket,
                 "Approval does not match the repository, ticket and base")
@@ -103,7 +109,7 @@ def create(args):
     elif not args.read_only:
         git(repo, "update-ref", ref, base, "0" * len(base))
     key = uuid.uuid4().hex
-    row = dict(id=key, ticket=ticket, repo=repo, base=base, lane=args.lane,
+    row = dict(id=key, ticket=ticket, repo=repo, base=base, lane=args.lane, **approval_fields,
                created=time.time_ns(), ticket_branch=branch, read_only=args.read_only,
                owns_ticket=not args.read_only, profile=profile,
                branch=None if args.read_only else "fleet-lane/" + key,
@@ -142,7 +148,19 @@ def checked_tree(row):
     return tree
 
 
+def validate_approval(row):
+    if row["read_only"]:
+        return
+    original = Path(row["approval_path"]).read_bytes()
+    require(hashlib.sha256(original).hexdigest() == row["approval_sha256"],
+            "Approval changed. Restore the original reviewed approval before retrying.")
+    git(row["repo"], "merge-base", "--is-ancestor", row["base"], "refs/heads/" + row["ticket_branch"])
+    if "head" in row:
+        git(row["repo"], "merge-base", "--is-ancestor", row["base"], row["head"])
+
+
 def launch(row):
+    validate_approval(row)
     save(row, "starting")
     path = row["path"]
     repo = row["repo"]
@@ -170,9 +188,46 @@ def launch(row):
     save(row, "running", error=None)
 
 
+def available(rows):
+    # A worker process holds one slot lock until its helper container exits.
+    limit = int(os.environ.get("FLEET_SLOTS", 3))
+    require(limit > 0, "Invalid FLEET_SLOTS")
+    slots = limit - sum(x["status"] in ACTIVE for x in rows)
+    for path in HOME.glob("*.slot"):
+        with path.open("a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                slots -= 1
+            else:
+                path.unlink()
+    return slots
+
+
+@contextlib.contextmanager
+def external_slot():
+    """Share the lane budget with a host-managed docker run --rm job."""
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = HOME / (uuid.uuid4().hex + ".slot")
+    while True:
+        with lock():
+            if available(records()) > 0:
+                held = path.open("x")
+                fcntl.flock(held, fcntl.LOCK_EX)
+                break
+        time.sleep(1)
+    try:
+        yield
+    finally:
+        with lock():
+            held.close()
+            path.unlink(missing_ok=True)
+            schedule()
+
+
 def schedule():
     rows = records()
-    slots = int(os.environ.get("FLEET_SLOTS", 3)) - sum(x["status"] in ACTIVE for x in rows)
+    slots = available(rows)
     for row in rows:
         if slots <= 0:
             break
@@ -191,6 +246,7 @@ def schedule():
 
 def integrate(row):
     require(not row["read_only"], "Cannot integrate read-only lane")
+    validate_approval(row)
     stop(row, "integrating")
     repo = row["repo"]
     tree = checked_tree(row)
@@ -228,13 +284,16 @@ def cleanup(row):
         docker("rm", "-f", "-v", cid)
     if Path(row["path"]).exists():
         tree = checked_tree(row)
-        require(not git(tree, "status", "--porcelain", "--ignored"), "Uncommitted files retained")
+        if git(tree, "status", "--porcelain", "--ignored"):
+            error = f"Dirty or ignored files retained at {tree}. Inspect them before cleanup {row['id']}."
+            save(row, "cleaning", error=error)
+            raise ValueError(error)
         git(repo, "worktree", "remove", row["path"])
     if row["branch"]:
         ref = "refs/heads/" + row["branch"]
         if git(repo, "for-each-ref", "--format=%(refname)", ref):
             git(repo, "update-ref", "-d", ref, row["commit"])
-    save(row, "cleaned")
+    save(row, "cleaned", error=None)
 
 
 def finish(row, verify):
@@ -292,6 +351,8 @@ def handle(args):
                 if op == "exec":
                     return None
             with lock():
+                # schedule() may have promoted a queued lane while this call waited.
+                row = load(args.id)
                 if op == "retry":
                     require(row["status"] in ("failed", "stopped"), "Lane is not stopped")
                     save(row, "queued")
@@ -310,7 +371,7 @@ def handle(args):
             if row["status"] == "cleaning":
                 with lock():
                     schedule()
-            if row["status"] in ("running", "integrating"):
+            if op in ("exec", "verify", "integrate", "finish") and row["status"] in ("running", "integrating"):
                 with lock():
                     stop(row, "failed", error=str(exc))
                     schedule()
