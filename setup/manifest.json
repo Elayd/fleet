@@ -1,0 +1,16 @@
+{
+  "commands": {"fleet-view": "fleet.py", "fleet-lane": "lane.py", "fleet-ticket": "ticket.py", "fleet-evidence": "evidence.py"},
+  "sources": {
+    "fleet": "skills/fleet",
+    "grilling": "https://github.com/mattpocock/skills/tree/main/skills/productivity/grilling",
+    "humanizer": "https://github.com/blader/humanizer/tree/a32f24407364c74c812b43c15926d638bee1e072",
+    "ste": "https://github.com/Jamfin92/skills/tree/main/ste (adapted metadata)",
+    "review-kit": "Local adaptation of https://github.com/microsoft/winappCli/tree/main/.github/skills/spec-review",
+    "speckit-*": "https://github.com/github/spec-kit/releases/tag/v1.5.0 (Codex template)"
+  },
+  "spec_kit_version": "1.5.0",
+  "skills": ["fleet", "grilling", "humanizer", "review-kit", "ste", "speckit-analyze", "speckit-checklist", "speckit-clarify", "speckit-constitution", "speckit-converge", "speckit-implement", "speckit-plan", "speckit-specify", "speckit-tasks"],
+  "superset": ["10x", "automate", "browser", "computer", "contribute", "doctor", "environment", "feedback", "integrations", "orchestrate", "page", "panes", "plugins", "setup", "standup"],
+  "marketplace": "openai-curated-remote",
+  "plugins": {"openai-templates":"0.1.1", "figma":"26.0.0", "pages":"0.1.47", "plugin-management":"0.1.0", "sites":"1.2.5", "video-tool":"0.3.5", "visualize":"1.0.131", "work-pets":"0.1.6"}
+}
