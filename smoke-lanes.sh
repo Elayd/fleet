@@ -23,6 +23,7 @@ c=$(./lane.py start "$repo" TWO c --approval "$tmp/TWO.json" | id)
 d=$(./lane.py start "$repo" TWO review --read-only | id)
 ./lane.py status "$d" | grep -q '"status": "queued"'
 ./lane.py exec "$a" -- sh -ec 'test ! -S /var/run/docker.sock; echo a > a'
+printf 'b\n' | ./lane.py exec "$a" -- sh -ec 'cat > streamed; grep -q b streamed'
 ./lane.py exec "$b" -- sh -ec 'test ! -e a; echo b > b'
 if ./lane.py exec "$c" -- sh -ec 'echo c > c; exit 7'; then exit 1; fi
 ./lane.py status "$c" | grep -q '"status": "failed"'

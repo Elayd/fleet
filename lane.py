@@ -261,7 +261,7 @@ def execute(row, cmd):
     cid = owned(row)
     require(cid, "Missing container")
     with (HOME / (row["id"] + ".log")).open("ab") as log:
-        with sp.Popen(["docker", "exec", cid, *cmd], stdout=sp.PIPE, stderr=sp.STDOUT) as p:
+        with sp.Popen(["docker", "exec", "-i", cid, *cmd], stdout=sp.PIPE, stderr=sp.STDOUT) as p:
             for chunk in iter(lambda: p.stdout.read1(65536), b""):
                 log.write(chunk)
                 sys.stdout.buffer.write(chunk)
