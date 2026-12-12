@@ -139,13 +139,15 @@ def main():
         shutil.copyfile(args.figma, stage / "reference.png")
         shutil.copyfile(Path(__file__).resolve(), stage / "evidence.py")
         (stage / "input.json").write_text(json.dumps(cfg))
-        subprocess.run(["docker", "run", "--pull=never", "--rm", "--init", "--read-only",
-                        "--tmpfs", "/tmp:rw,exec,nosuid,size=768m", "--shm-size=256m",
-                        "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                        "--cpus=2", "--memory=2g", "--network", args.network,
-                        "--user", f"{os.getuid()}:{os.getgid()}",
-                        "-v", f"{stage}:/input:ro", "-v", f"{out}:/output:rw",
-                        "fleet-evidence:local", "python", "/input/evidence.py", "_capture"], check=True)
+        from lane import external_slot
+        with external_slot():
+            subprocess.run(["docker", "run", "--pull=never", "--rm", "--init", "--read-only",
+                            "--tmpfs", "/tmp:rw,exec,nosuid,size=768m", "--shm-size=256m",
+                            "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                            "--cpus=2", "--memory=2g", "--network", args.network,
+                            "--user", f"{os.getuid()}:{os.getgid()}",
+                            "-v", f"{stage}:/input:ro", "-v", f"{out}:/output:rw",
+                            "fleet-evidence:local", "python", "/input/evidence.py", "_capture"], check=True)
         for name in ("before.png", "after.png", "figma.png", "diff.png", "flow.mp4", "comparison.json"):
             file = out / name
             if file.is_symlink() or not file.is_file() or file.stat().st_size == 0:

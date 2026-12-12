@@ -6,7 +6,7 @@ Build the image on the Mac from the Fleet checkout.
 docker build -t fleet-evidence:local - < Dockerfile.evidence
 ```
 
-Reserve a worker slot for the verification container. Serve the clean base and ticket head on the same isolated Docker test network using repository-specific commands. The two URLs must be reachable **from the browser container**. Use test accounts and avoid embedding credentials in URLs or recordings. Export the approved frame through Figma MCP at 1×. The frame dimensions set the Chromium viewport in CSS pixels. Repeat for each viewport or state.
+The launcher reserves one of the shared worker slots during verification. Serve the clean base and ticket head on the same isolated Docker test network using repository-specific commands. The two URLs must be reachable **from the browser container**. Use test accounts and avoid embedding credentials in URLs or recordings. Export the approved frame through Figma MCP at 1×. The frame dimensions set the Chromium viewport in CSS pixels. Repeat for each viewport or state.
 
 ```sh
 fleet-evidence --repo shop --ticket WEB-42 --network shop-tests \
