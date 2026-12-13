@@ -28,6 +28,8 @@ def snapshot(pane, data):
             raise ValueError("Invalid lane")
         lane = {k: label(row.get(k)) for k in ("id", "title", "status", "agent")}
         lane.update(id=f'{pane}/{lane["id"]}', parent=pane)
+        for field in ("stage", "reason"):
+            if row.get(field): lane[field] = label(row[field])
         if lane["id"] in graph:
             raise ValueError("Duplicate lane ID")
         if "depends_on" in row:
