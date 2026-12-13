@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 tmp=$(cd "$tmp" && pwd -P)
 export FLEET_LANE_HOME="$tmp/state"
+export FLEET_WORKSPACE_HOME="$tmp/workspaces"
 repo="$tmp/repo"
 echo "Test resources under $tmp"
 git init -q "$repo"
@@ -38,9 +39,22 @@ printf '{"approved":true,"base":"%s","ticket":"TWO","repo":"%s"}\n' "$base" "$re
 ./lane.py retry "$c" >/dev/null
 ./lane.py exec "$c" -- test -f c
 for lane in "$a" "$b" "$c"; do ./lane.py integrate "$lane" >/dev/null; done
-v=$(./lane.py start "$repo" ONE verify --read-only | id)
+fixture() {
+    ticket=$1
+    head=$(git -C "$repo" rev-parse "refs/heads/fleet/$ticket")
+    workspace="$FLEET_WORKSPACE_HOME/$(basename "$repo")/$ticket"
+    mkdir -p "$workspace"
+    printf passed > "$workspace/tests.log"
+    printf reviewed > "$workspace/review.md"
+    python3 progress.py configure "$repo" "$ticket" --ui no --tdd no
+    python3 progress.py evidence "$repo" "$ticket" "$head" tests tests.log
+    python3 progress.py evidence "$repo" "$ticket" "$head" review review.md --independent
+}
+fixture ONE
+v=$(./lane.py start "$repo" ONE verify --read-only --approval "$tmp/ONE.json" | id)
 ./lane.py verify "$v" -- sh -ec 'test -f a; test -f b; test ! -f c' >/dev/null
-v=$(./lane.py start "$repo" TWO verify --read-only | id)
+fixture TWO
+v=$(./lane.py start "$repo" TWO verify --read-only --approval "$tmp/TWO.json" | id)
 ./lane.py verify "$v" -- sh -ec 'test -f c; test ! -f a' >/dev/null
 test "$(git -C "$repo" rev-parse HEAD)" = "$base"
 test "$(git -C "$repo" worktree list | wc -l | tr -d ' ')" = 1

@@ -14,6 +14,7 @@ import subprocess as sp
 import sys
 import time
 import uuid
+import resources
 
 HOME = Path(os.environ.get("FLEET_LANE_HOME", "~/.local/state/fleet/lanes")).expanduser().resolve()
 LABEL = "dev.fleet.lane"
@@ -85,6 +86,7 @@ def create(args):
     approval_fields = {}
     if not args.read_only:
         require(args.approval, "Writable lanes require --approval FILE")
+    if args.approval:
         path = Path(args.approval).resolve()
         raw = path.read_bytes()
         approval_fields = {"approval_path": str(path),
@@ -149,7 +151,7 @@ def checked_tree(row):
 
 
 def validate_approval(row):
-    if row["read_only"]:
+    if row["read_only"] and not row.get("approval_path"):
         return
     original = Path(row["approval_path"]).read_bytes()
     require(hashlib.sha256(original).hexdigest() == row["approval_sha256"],
@@ -211,8 +213,10 @@ def external_slot():
     path = HOME / (uuid.uuid4().hex + ".slot")
     while True:
         with lock():
-            if available(records()) > 0:
+            if not admission(records(), {"profile": {"memory": os.environ.get("FLEET_EVIDENCE_MEMORY", "2g")}}):
                 held = path.open("x")
+                held.write(str(resources.memory_bytes(os.environ.get("FLEET_EVIDENCE_MEMORY", "2g"))))
+                held.flush()
                 fcntl.flock(held, fcntl.LOCK_EX)
                 break
         time.sleep(1)
@@ -225,23 +229,71 @@ def external_slot():
             schedule()
 
 
+def slot_memory():
+    total = 0
+    for path in HOME.glob("*.slot"):
+        try:
+            total += int(path.read_text() or 0)
+        except (OSError, ValueError):
+            total += resources.memory_bytes("2g")
+    return total
+
+
+def admission(rows, row):
+    snapshot = resources.measure()
+    duration = resources.cpu_duration(HOME / "cpu-pressure.state", snapshot["cpu"])
+    reasons = resources.reasons(rows, row, duration, snapshot, slot_memory())
+    if available(rows) <= 0:
+        reasons.insert(0, "worker slots full")
+    return reasons
+
+
+def monitor():
+    while True:
+        with lock():
+            schedule()
+            if not any(r["status"] == "queued" for r in records()):
+                return
+        time.sleep(1)
+
+
+def ensure_monitor():
+    if any(r["status"] == "queued" for r in records()):
+        sp.Popen([sys.executable, str(Path(__file__).resolve()), "_monitor"],
+                 stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL,
+                 start_new_session=True, close_fds=True)
+
+
+def reconcile():
+    for row in records():
+        if row["status"] in {"starting", "stopping", "integrating"}:
+            save(row, "failed", error="Interrupted operation; inspect retained resources before retry")
+        elif row["status"] == "cleaning":
+            try:
+                cleanup(row)
+            except (ValueError, OSError, KeyError) as exc:
+                save(row, "cleaning", error=str(exc))
+
+
 def schedule():
     rows = records()
-    slots = available(rows)
     for row in rows:
-        if slots <= 0:
-            break
         if row["status"] != "queued":
+            continue
+        reasons = admission(rows, row)
+        if reasons:
+            save(row, "queued", queue_reasons=reasons)
             continue
         try:
             launch(row)
-            slots -= 1
+            row["status"] = "running"
         except (ValueError, OSError) as exc:
             try:
                 stop(row, "failed", error=str(exc))
             except (ValueError, OSError):
                 save(row, "stopping", error=str(exc))
                 break
+
 
 
 def integrate(row):
@@ -277,6 +329,13 @@ def cleanup(row):
     if row["status"] == "cleaned":
         return
     repo = row["repo"]
+    if row.get("verified"):
+        import progress
+        head = git(repo, "rev-parse", "refs/heads/" + row["ticket_branch"])
+        require(head == row.get("verified_head"), "Ticket head changed since verification")
+        approval = json.loads(Path(row["approval_path"]).read_text())
+        validate_approval(row)
+        progress.require_complete(approval, head)
     if row["branch"]:
         git(repo, "merge-base", "--is-ancestor", row["commit"], "refs/heads/" + row["ticket_branch"])
     cid = owned(row)
@@ -300,17 +359,22 @@ def finish(row, verify):
     require(row["read_only"], "Expected read-only lane")
     targets = [row]
     if verify:
+        require(row.get("approval_path"), "Verification requires --approval FILE")
+        validate_approval(row)
         repo = row["repo"]
         tree = checked_tree(row)
         require(not git(tree, "status", "--porcelain", "--ignored") and
                 git(tree, "rev-parse", "HEAD") == row["head"], "Verification tree was changed")
         require(git(repo, "rev-parse", "refs/heads/" + row["ticket_branch"]) == row["head"],
                 "Ticket changed since verification started")
+        import progress
+        approval = json.loads(Path(row["approval_path"]).read_text())
+        progress.require_complete(approval, row["head"])
         targets += [r for r in records() if r["repo"] == repo and r["ticket"] == row["ticket"]
                     and r["status"] == "integrated"]
     stop(row, "cleaning")
     for item in targets:
-        save(item, "cleaning", verified=verify)
+        save(item, "cleaning", verified=verify, verified_head=row.get("head") if verify else None, approval_path=row.get("approval_path"), approval_sha256=row.get("approval_sha256"))
     for item in targets:
         cleanup(item)
 
@@ -330,13 +394,21 @@ def execute(row, cmd):
 
 def handle(args):
     if args.action == "status":
-        return load(args.id) if args.id else records()
+        rows = [load(args.id)] if args.id else records()
+        for row in rows:
+            row["retained_bytes"] = resources.retained_usage({
+                "worktree": row["path"], "logs": HOME / (row["id"] + ".log"),
+                "evidence": Path.home() / "Documents" / "Fleet" / Path(row["repo"]).name / row["ticket"] / "evidence",
+                "caches": HOME / "caches" / row["id"]})
+        return rows[0] if args.id else rows
     if args.action == "start":
         with lock():
             docker("info", "--format", "{{.ServerVersion}}")
             require(int(os.environ.get("FLEET_SLOTS", 3)) > 0, "Invalid FLEET_SLOTS")
             row = create(args)
+            reconcile()
             schedule()
+            ensure_monitor()
             return load(row["id"])
     with lock(args.id):
         row = load(args.id)
@@ -366,6 +438,7 @@ def handle(args):
                 elif op == "cleanup":
                     cleanup(row)
                 schedule()
+                ensure_monitor()
                 return load(row["id"])
         except (ValueError, OSError, KeyboardInterrupt) as exc:
             if row["status"] == "cleaning":
@@ -381,6 +454,7 @@ def handle(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
+    sub.add_parser("_monitor")
     start = sub.add_parser("start")
     for name in ("repo", "ticket", "lane"):
         start.add_argument(name)
@@ -398,6 +472,9 @@ def main():
         require(re.fullmatch("[a-f0-9]{32}", args.id), "Invalid lane ID")
     os.umask(0o077)
     HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if args.action == "_monitor":
+        monitor()
+        return 0
     result = handle(args)
     if result is not None:
         print(json.dumps(result))
