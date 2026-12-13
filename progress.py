@@ -53,7 +53,6 @@ def locked(repo, ticket):
 
 def init(repo, ticket):
     with locked(repo, ticket) as root:
-        if not (root / "tasks.md").exists(): atomic(root / "tasks.md", "# Tasks\n\n")
         if not (root / "progress.json").exists():
             atomic(root / "progress.json", json.dumps({"stage": "planning", "reason": "", "evidence": {}}, indent=2))
         return root
@@ -90,11 +89,15 @@ def configure(repo, ticket, *, ui, tdd):
         write(root, state)
 
 
+def current_head(repo, ticket):
+    return subprocess.check_output(["git", "--C", str(repo), "rev-parse", "--verify", "refs/heads/fleet/" + ticket], text=True).strip()
+
+
 def stage(repo, ticket, name, reason="", head=None):
     if name not in STAGES or (name in ("queued", "blocked") and not reason.strip()):
         raise ValueError("Invalid stage or missing reason")
     if name == "complete":
-        current = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "--verify", "refs/heads/fleet/" + ticket], text=True).strip()
+        current = current_head(repo, ticket)
         if not head or head != current: raise ValueError("Completion requires current ticket head")
         require_complete({"repo": str(repo), "ticket": ticket}, head)
     with locked(repo, ticket) as root:
@@ -106,19 +109,30 @@ def stage(repo, ticket, name, reason="", head=None):
     publish.publish(pane, {"lanes": [{"id": ticket, "title": ticket, "agent": "orchestrator", "status": status, "stage": name, "reason": reason.strip()}]})
 
 
-def update_task(repo, ticket, task, done, link):
-    if not task.strip() or any(c in task for c in "\r\n[]") or not link or any(c in link for c in "\r\n()"):
-        raise ValueError("Invalid task or evidence link")
+def update_task(repo, ticket, task, done, link, head=None):
+    if not re.fullmatch(r"T[0-9]+", task) or not link or any(c in link for c in "\r\n()"):
+        raise ValueError("Invalid task ID or evidence link")
     with locked(repo, ticket) as root:
-        path = root / "tasks.md"
-        lines = path.read_text().splitlines() if path.exists() else ["# Tasks", ""]
-        pattern = re.compile(r"^- \[[ x]\] " + re.escape(task) + r"(?: \[evidence\]\([^\n]*\))?$")
-        line = "- [%s] %s [evidence](%s)" % ("x" if done else " ", task, link)
-        matches = [i for i, old in enumerate(lines) if pattern.match(old)]
-        if len(matches) > 1: raise ValueError("Duplicate task")
-        if matches: lines[matches[0]] = line
-        else: lines.append(line)
-        atomic(path, "\n".join(lines) + "\n")
+        paths = list((root / "specs").glob("[0-9][0-9][0-9]-*/tasks.md"))
+        if len(paths) != 1: raise ValueError("Expected exactly one active Spec Kit checklist")
+        path = paths[0]
+        if not path.resolve().is_relative_to(root.resolve()): raise ValueError("Invalid checklist path")
+        lines = path.read_text().splitlines(keepends=True)
+        pattern = re.compile(r"^(\s*- \[[ xX]\] )" + re.escape(task) + r"(?=\s|$)")
+        matches = [i for i, line in enumerate(lines) if pattern.match(line)]
+        if len(matches) != 1: raise ValueError("Expected exactly one matching task ID")
+        if done:
+            if not head or head != current_head(repo, ticket): raise ValueError("Task completion requires current ticket head")
+            check_complete(root, load(root), head)
+            file_record(root, link)
+        i = matches[0]
+        lines[i] = re.sub(r"^(\s*- \[)[ xX](\])", lambda m: m.group(1) + ("x" if done else " ") + m.group(2), lines[i], count=1)
+        evidence = "[evidence](%s)" % link
+        if evidence not in lines[i]:
+            ending = "\n" if lines[i].endswith("\n") else ""
+            lines[i] = lines[i].rstrip("\n") + " " + evidence + ending
+        if done and head != current_head(repo, ticket): raise ValueError("Ticket head changed")
+        atomic(path, "".join(lines))
 
 
 def file_record(root, name):
@@ -131,33 +145,52 @@ def record(repo, ticket, head, kind, paths, **metadata):
     if not re.fullmatch(r"[0-9a-f]{40,64}", head): raise ValueError("Expected full commit hash")
     counts = {"tests": 1, "tdd": 2, "tdd-exception": 1, "review": 1, "ui": 5}
     if kind not in counts or len(paths) != counts[kind]: raise ValueError("Invalid evidence kind or file count")
+    if kind in ("tests", "review") and metadata.get("verdict") != {"tests": "pass", "review": "ready"}[kind]: raise ValueError("Explicit passing verdict required")
     if kind == "review" and metadata.get("independent") is not True: raise ValueError("Review must be independent")
     if kind == "tdd-exception" and metadata.get("approved") is not True: raise ValueError("Replay exception requires approval")
     if kind == "tdd" and (metadata.get("independent") is not True or not metadata.get("command") or not re.fullmatch(r"[0-9a-f]{40,64}", metadata.get("starting", ""))):
         raise ValueError("Replay requires an independent verifier, command and starting commit")
     with locked(repo, ticket) as root:
+        files = [file_record(root, p) for p in paths]
+        validate_artifacts(root, kind, files)
         state = load(root)
-        state.setdefault("evidence", {}).setdefault(head, {})[kind] = {"files": [file_record(root, p) for p in paths], **metadata}
+        state.setdefault("evidence", {}).setdefault(head, {})[kind] = {"files": files, **metadata}
         write(root, state)
+
+
+def validate_artifacts(root, kind, files):
+    for item in files:
+        data = (root / item["path"]).read_bytes()
+        if not data.strip(): raise ValueError("Empty evidence: " + item["path"])
+        if kind in ("tests", "review"):
+            text = data.decode("utf-8", errors="replace")
+            negative = r"\b(?:FAILED|FAILURE|FAIL|REVISE)\b"
+            if re.search(negative, text, re.IGNORECASE): raise ValueError("Evidence contains a negative verdict")
+
+
+def check_complete(root, state, head):
+    if not isinstance(state.get("ui"), bool) or not isinstance(state.get("tdd"), bool):
+        raise ValueError("Record explicit UI and TDD decisions")
+    records = state.get("evidence", {}).get(head, {})
+    required = ["tests", "review"]
+    if state["tdd"]: required.append("tdd" if "tdd" in records else "tdd-exception")
+    if state["ui"]: required.append("ui")
+    for kind in required:
+        record_ = records.get(kind)
+        if not record_: raise ValueError("Missing %s evidence for %s" % (kind, head))
+        if kind in ("tests", "review") and record_.get("verdict") != {"tests": "pass", "review": "ready"}[kind]: raise ValueError("Explicit passing verdict required")
+        if kind == "review" and record_.get("independent") is not True: raise ValueError("Review must be independent")
+        if kind == "tdd-exception" and record_.get("approved") is not True: raise ValueError("Replay exception requires approval")
+        if kind == "tdd" and (record_.get("independent") is not True or not record_.get("command") or not re.fullmatch(r"[0-9a-f]{40,64}", record_.get("starting", ""))): raise ValueError("Invalid independent replay")
+        for item in record_["files"]:
+            if file_record(root, item["path"]) != item: raise ValueError("Evidence changed: " + item["path"])
+        validate_artifacts(root, kind, record_["files"])
+    return True
 
 
 def require_complete(ticket_state, head):
     with locked(ticket_state["repo"], ticket_state["ticket"]) as root:
-        state = load(root)
-        if not isinstance(state.get("ui"), bool) or not isinstance(state.get("tdd"), bool):
-            raise ValueError("Record explicit UI and TDD decisions")
-        records = state.get("evidence", {}).get(head, {})
-        required = ["tests", "review"]
-        if state["tdd"]: required.append("tdd" if "tdd" in records else "tdd-exception")
-        if state["ui"]: required.append("ui")
-        for kind in required:
-            record_ = records.get(kind)
-            if not record_: raise ValueError("Missing %s evidence for %s" % (kind, head))
-            if kind == "review" and record_.get("independent") is not True: raise ValueError("Review must be independent")
-            if kind == "tdd-exception" and record_.get("approved") is not True: raise ValueError("Replay exception requires approval")
-            for item in record_["files"]:
-                if file_record(root, item["path"]) != item: raise ValueError("Evidence changed: " + item["path"])
-        return True
+        return check_complete(root, load(root), head)
 
 
 def main():
@@ -169,17 +202,17 @@ def main():
             p.add_argument("--ui", choices=("yes", "no"), required=True); p.add_argument("--tdd", choices=("yes", "no"), required=True)
         elif name == "stage": p.add_argument("stage", choices=STAGES); p.add_argument("--reason", default=""); p.add_argument("--head")
         elif name == "task":
-            p.add_argument("task"); p.add_argument("--status", choices=("open", "done"), required=True); p.add_argument("--link", required=True)
+            p.add_argument("task"); p.add_argument("--status", choices=("open", "done"), required=True); p.add_argument("--link", required=True); p.add_argument("--head")
         elif name == "evidence":
             p.add_argument("head"); p.add_argument("kind", choices=("tests", "tdd", "tdd-exception", "review", "ui")); p.add_argument("paths", nargs="+")
-            p.add_argument("--command"); p.add_argument("--starting"); p.add_argument("--independent", action="store_true"); p.add_argument("--approved", action="store_true")
+            p.add_argument("--verdict", choices=("pass", "ready")); p.add_argument("--command"); p.add_argument("--starting"); p.add_argument("--independent", action="store_true"); p.add_argument("--approved", action="store_true")
         elif name == "check": p.add_argument("head")
     a = parser.parse_args()
     if a.action == "init": print(init(a.repo, a.ticket))
     elif a.action == "configure": configure(a.repo, a.ticket, ui=a.ui == "yes", tdd=a.tdd == "yes")
     elif a.action == "stage": stage(a.repo, a.ticket, a.stage, a.reason, a.head)
-    elif a.action == "task": update_task(a.repo, a.ticket, a.task, a.status == "done", a.link)
-    elif a.action == "evidence": record(a.repo, a.ticket, a.head, a.kind, a.paths, command=a.command, starting=a.starting, independent=a.independent, approved=a.approved)
+    elif a.action == "task": update_task(a.repo, a.ticket, a.task, a.status == "done", a.link, head=a.head)
+    elif a.action == "evidence": record(a.repo, a.ticket, a.head, a.kind, a.paths, command=a.command, starting=a.starting, independent=a.independent, approved=a.approved, verdict=a.verdict)
     else: require_complete({"repo": a.repo, "ticket": a.ticket}, a.head)
 
 

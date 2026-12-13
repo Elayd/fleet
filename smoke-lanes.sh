@@ -47,8 +47,8 @@ fixture() {
     printf passed > "$workspace/tests.log"
     printf reviewed > "$workspace/review.md"
     python3 progress.py configure "$repo" "$ticket" --ui no --tdd no
-    python3 progress.py evidence "$repo" "$ticket" "$head" tests tests.log
-    python3 progress.py evidence "$repo" "$ticket" "$head" review review.md --independent
+    python3 progress.py evidence "$repo" "$ticket" "$head" tests tests.log --verdict pass
+    python3 progress.py evidence "$repo" "$ticket" "$head" review review.md --independent --verdict ready
 }
 fixture ONE
 v=$(./lane.py start "$repo" ONE verify --read-only --approval "$tmp/ONE.json" | id)

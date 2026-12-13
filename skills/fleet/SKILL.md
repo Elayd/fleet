@@ -43,11 +43,11 @@ Use `python3 "$FLEET_ROOT/progress.py"` to manage the ticket workspace.
 Initialize with `init REPO TICKET`, then record decisions with
 `configure REPO TICKET --ui yes|no --tdd yes|no`. Record each live stage using
 `stage REPO TICKET STAGE`; queued and blocked stages require `--reason TEXT`.
-Update checklist items with `task REPO TICKET TASK --status open|done --link PATH`.
-Use `evidence REPO TICKET FULL_SHA tests FILE` and `evidence REPO TICKET
-FULL_SHA review FILE --independent` for combined checks and independent review.
+Update checklist items with `task REPO TICKET TASK_ID --status open|done --link PATH --head FULL_SHA (the head is required for done)`.
+Use `evidence REPO TICKET FULL_SHA tests FILE --verdict pass` and `evidence REPO TICKET
+FULL_SHA review FILE --independent --verdict ready` for combined checks and independent review.
 Record TDD replay with `evidence REPO TICKET FULL_SHA tdd RED GREEN --command
-CMD --starting BASE_SHA`, or an approved exception with `evidence REPO TICKET
+CMD --starting BASE_SHA --independent`, or an approved exception with `evidence REPO TICKET
 FULL_SHA tdd-exception FILE --approved`. For UI evidence use `evidence REPO
 TICKET FULL_SHA ui BEFORE AFTER COMPARISON VIDEO STEPS`. Paths are relative to
 `~/Documents/Fleet/<repo basename>/<ticket>/`. Before completion or cleanup,
