@@ -7,7 +7,7 @@ The installer links commands to that location. Use Python 3.11 or newer.
 2. Sign in to Codex on this Mac. Add `$HOME/.local/bin` to your shell PATH.
 3. From the checkout, run `python3 install.py --update-fleet`. Inspect the report.
    This installs the Fleet commands and personal skills without network access.
-   The flag saves a previous Fleet skill under `$CODEX_HOME/fleet-backup-*` before replacement.
+   The flag backs up previous Fleet and Review Kit skills under `$CODEX_HOME/fleet-backup-*` before replacement. User-added files are retained; changed shipped files remain available in the backups.
    Omit it to preserve all differing installed skills.
 4. To restore missing tools from their publishers, run
    `python3 install.py --spec-kit --plugins`. This step requires network access.
@@ -32,5 +32,5 @@ The default location for Codex skills is `~/.codex/skills`. Set `CODEX_HOME` to 
 The installer keeps conflicting commands and existing third-party skill edits in place.
 Compare reported paths manually before replacing any local edits.
 Symlink targets depend on the checkout location. If you move it, check the old links before
-removing them and rerun the installer. To undo a Fleet skill upgrade, move the new
-skill aside and put the reported backup directory back under `skills/fleet`.
+removing them and rerun the installer. To undo either skill upgrade, move the new skill aside and restore the reported
+backup directory to its original location under `skills/`.

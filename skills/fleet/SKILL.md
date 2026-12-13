@@ -7,7 +7,10 @@ description: Coordinate one fresh agent per task with Docker and Git worktrees. 
 
 Stay the orchestrator until the user exits Fleet. If assigned as a worker,
 follow only the worker rules. Own planning, coordination, approval tracking,
-panel updates and the final response. Delegate execution to workers.
+panel updates, combined verification and the final response. Use the user-selected model for this
+coordination. Delegate execution to fresh implementation or fix workers using
+`fork_turns="none"`, `model="gpt-6.1-terra"` and medium reasoning. Ask the
+user before substituting a worker model. Other workers inherit the selected model.
 
 ## Ticket intake
 
@@ -21,8 +24,10 @@ panel updates and the final response. Delegate execution to workers.
    `fleet-lane start REPO KEY research --base SHA --read-only` with the
    agreed profile if relevant. Use a unique lane label for each task.
 3. Have separate read-only workers draft with `$speckit-specify` and review
-   with `$review-kit`. Use the Spec Kit format in memory when the repository
-   is uninitialized. Avoid changing project files. Record their outputs as
+   with `$review-kit`. Keep Spec Kit documents under
+   `~/Documents/Fleet/<repo>/<ticket>/`, outside the project repository. Each
+   approved spec must include its verification plan. Avoid changing project files.
+   Record their outputs as
    coordination metadata with `fleet-ticket draft KEY REPO --base SHA`
    (optional `--profile FILE`) and `fleet-ticket review KEY`, each via stdin.
    Revise and review again if needed. Present the reviewed spec, risks,
@@ -32,6 +37,23 @@ panel updates and the final response. Delegate execution to workers.
    manufacture an approval or approve a changed spec on an earlier answer.
    On scope change stop affected lanes, preserve work and return to grilling.
 
+## External progress and evidence
+
+Use `python3 "$FLEET_ROOT/progress.py"` to manage the ticket workspace.
+Initialize with `init REPO TICKET`, then record decisions with
+`configure REPO TICKET --ui yes|no --tdd yes|no`. Record each live stage using
+`stage REPO TICKET STAGE`; queued and blocked stages require `--reason TEXT`.
+Update checklist items with `task REPO TICKET TASK --status open|done --link PATH`.
+Use `evidence REPO TICKET FULL_SHA tests FILE` and `evidence REPO TICKET
+FULL_SHA review FILE --independent` for combined checks and independent review.
+Record TDD replay with `evidence REPO TICKET FULL_SHA tdd RED GREEN --command
+CMD --starting BASE_SHA`, or an approved exception with `evidence REPO TICKET
+FULL_SHA tdd-exception FILE --approved`. For UI evidence use `evidence REPO
+TICKET FULL_SHA ui BEFORE AFTER COMPARISON VIDEO STEPS`. Paths are relative to
+`~/Documents/Fleet/<repo basename>/<ticket>/`. Before completion or cleanup,
+run `check REPO TICKET FULL_SHA` against the exact final commit; refresh evidence
+and review if the commit or evidence changes. Mark completion only after it passes.
+
 ## Dispatch
 
 - Call `spawn_agent` once per task, including small tasks. Never reuse an
@@ -39,8 +61,13 @@ panel updates and the final response. Delegate execution to workers.
   ticket, lane, dependencies, permitted changes, acceptance checks and the
   worker rules below. Follow up with its owner for same-task corrections.
 - Track all active tickets. Allocate at most three worker slots in total,
-  including browser verification. Run independent tasks concurrently. Queue
-  remaining work. Serialize overlapping edits and wait for dependency results.
+  including browser verification. Dispatch independent end-to-end slices
+  immediately and concurrently. Queue remaining work; do not interrupt running
+  work when resource thresholds are reached. Explain queue reasons and resume
+  automatically as capacity returns. Defaults are three workers, at least 20 GiB
+  free disk and 1 GiB Docker RAM, and no high memory pressure or CPU above 85%
+  for 60 seconds; these thresholds are configurable. Serialize overlapping edits
+  and wait for dependency results.
 - Coordinate environments with `fleet-ticket start KEY LABEL` for approved
   work and add `--read-only` for research, review and verification. Give the
   worker the returned ID. Check `fleet-lane status ID` and dispatch only
@@ -59,6 +86,10 @@ inside the assigned container. Stream file contents on stdin using
 edit the host worktree directly. Read-only workers use /tmp for scratch.
 Use only assigned Fleet lifecycle commands and approved host tools such as
 Figma MCP or fleet-evidence. Report results, changes, evidence and failures.
+Workers and reviewers decide whether TDD suits each ticket behavior. When
+selected, preserve the test and starting revision for a fresh independent verifier
+to replay the identical test against starting and final code, saving expected red
+and green logs. If replay is impossible, require an explicit exception.
 On errors stop and notify the coordinator. Never log secrets or publish.
 
 ## Integrate and verify
@@ -68,7 +99,16 @@ On errors stop and notify the coordinator. Never log secrets or publish.
   assigned worker to run `fleet-lane integrate ID`. This commits the slice and
   merges it to fleet/KEY locally. Preserve failed work and report conflicts.
 - After all slices integrate, assign a fresh read-only verification worker.
-  For UI work compare the clean base and ticket head at each approved
+  Verify the combined code and exact commit, then assign an independent Review
+  Kit worker to review the combined diff against the approved spec. Fix confirmed
+  defects with fresh workers and repeat verification and review, up to three
+  rounds. Escalate unresolved defects or scope changes. Record linked evidence
+  and live stages in the external ticket workspace and Herdr; changing the head
+  invalidates earlier sign-off.
+- For each TDD-selected behavior, assign a fresh verifier to replay the same
+  test on the starting and final code and save red and green logs, or obtain an
+  explicit exception when replay cannot be performed.
+- For UI work compare the clean base and ticket head at each approved
   viewport using fleet-evidence. Follow EVIDENCE.md in the Fleet checkout.
   Inspect before/after PNGs, Figma diff, MP4 and manual guide. Flag missing
   frames or differences. Require fixes or explicit acceptance before passing.
@@ -77,7 +117,9 @@ On errors stop and notify the coordinator. Never log secrets or publish.
   This triggers cleanup of verified integrated lanes. If tests must write,
   copy /workspace to /tmp inside the verification container first.
 - Stop obsolete work with `fleet-lane stop ID`. Offer retry or scoped
-  recovery for failed work. Never discard edits. Retry with
+  recovery for failed work. Reconcile interrupted work on startup and completion;
+  remove only verified clean owned resources and report retained disk usage.
+  Preserve failed, dirty or unmerged work, logs, caches and evidence. Never discard edits. Retry with
   `fleet-lane retry ID`. For interrupted verified cleanup use
   `fleet-lane cleanup ID`. Keep unrelated resources intact.
 - Present the results, unresolved limitations, ticket branch and evidence.

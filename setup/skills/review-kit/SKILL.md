@@ -1,11 +1,25 @@
 ---
 name: review-kit
-description: Review a feature specification, design proposal, or Spec Kit spec.md for scope, feasibility, and testability before implementation. Use for spec reviews and readiness decisions. Exclude ordinary pull request reviews.
+description: Independently review a feature specification for readiness or review an implementation diff against its approved specification.
 ---
 
 # Review Kit
 
 Give a read-only readiness assessment. Keep changes, issue creation, and posting feedback separate unless the user requests them.
+
+## Implementation review mode
+
+When asked to review code, independently inspect the exact combined commit and
+diff against the approved specification, verification plan and relevant code.
+Trace acceptance scenarios, regressions, failure paths and test evidence; inspect
+UI evidence when applicable. Report actionable findings ranked by impact with
+file and line, observable consequence and a verification path. State the reviewed
+commit, missing evidence and residual risks. Do not edit or approve your own
+implementation. A changed commit requires fresh verification and review. For
+Fleet, review after combined verification, repeat after fixes for up to three
+rounds and escalate unresolved findings or scope changes.
+
+## Specification review mode
 
 ## Locate the proposal
 
