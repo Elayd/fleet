@@ -48,7 +48,36 @@ class SchedulerTests(unittest.TestCase):
         import lane
         with tempfile.TemporaryDirectory() as d:
             row = {"id": "b" * 32, "status": "integrating"}
-            with patch.object(lane, "HOME", Path(d)), patch.object(lane, "records", return_value=[row]), patch.object(lane, "cleanup") as cleanup:
+            with patch.object(lane, "HOME", Path(d)), patch.object(lane, "records", return_value=[row]), patch.object(lane, "cleanup") as cleanup, patch.object(lane, "owned", return_value=None):
                 lane.reconcile()
                 self.assertEqual(row["status"], "failed")
                 cleanup.assert_not_called()
+
+class ReviewRegressionTests(unittest.TestCase):
+    def test_sidebar_samples_history_before_first_admission(self):
+        import fleet, lane
+        with tempfile.TemporaryDirectory() as d, patch.object(lane, "HOME", Path(d)), patch.object(resources.time, "time", side_effect=list(range(100, 162))), patch.object(fleet.metrics, "machine", return_value=(90, 50)):
+            feed = fleet.Feed()
+            for _ in range(61):
+                feed.machine()
+            sample = {"disk": 100, "memory_pressure": False, "docker_memory": 10, "cpu": 90}
+            with patch.object(resources, "measure", return_value=sample):
+                reasons = lane.admission([], {"profile": {}})
+            self.assertIn("CPU above 85% for 60 seconds", reasons)
+
+    def test_other_container_usage_excludes_reserved_lane(self):
+        rows = [{"id": "abc", "container": "fleet-abc", "status": "running"}]
+        responses = ["laneid\notherid", "abc", "/fleet-abc", "<no value>", "/database", '{"MemUsage":"3GiB / 8GiB"}']
+        with patch.object(resources, "_command", side_effect=responses):
+            self.assertEqual(resources.docker_other_memory(rows), 3 * resources.GIB)
+        sample = {"disk": 100, "memory_pressure": False, "docker_memory": 4, "cpu": 1}
+        self.assertIn("Docker memory reserve below 1 GiB", resources.reasons(rows, {"profile": {}}, 0, sample))
+
+    def test_reconcile_checks_container_and_retains_uncertain_slots(self):
+        import lane
+        with tempfile.TemporaryDirectory() as d, patch.object(lane, "HOME", Path(d)):
+            rows = [{"id": c * 32, "status": status} for c, status in [("a", "starting"), ("b", "stopping"), ("c", "running"), ("d", "starting")]]
+            with patch.object(lane, "records", return_value=rows), patch.object(lane, "owned", side_effect=["a", "b", None, ValueError("Docker unavailable")]), patch.object(lane, "docker", return_value="true"):
+                lane.reconcile()
+            self.assertEqual([r["status"] for r in rows], ["running", "stopping", "failed", "starting"])
+            self.assertEqual(lane.available(rows), 0)

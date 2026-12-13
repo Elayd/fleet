@@ -11,6 +11,7 @@ import threading
 import time
 
 import metrics
+import lane
 import panel
 
 STATE = Path.home() / ".local/state/fleet/state.json"
@@ -111,6 +112,11 @@ class Feed:
                 return
             time.sleep(interval)
 
+    def machine(self):
+        value = metrics.machine()
+        lane.record_cpu(value[0])
+        return value
+
     def pull_requests(self):
         with self.lock:
             paths = self.data["agents"][1].copy()
@@ -119,7 +125,7 @@ class Feed:
     def start(self, once=False):
         self.poll("agents", agent_data, 0)
         for key, read, interval in (("agents", agent_data, 1),
-                                     ("machine", metrics.machine, 1),
+                                     ("machine", self.machine, 1),
                                      ("cron", metrics.cron, 30),
                                      ("prs", self.pull_requests, 60)):
             if once:
