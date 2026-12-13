@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from urllib.parse import quote
 
 import publish
 
@@ -90,18 +91,18 @@ def configure(repo, ticket, *, ui, tdd):
 
 
 def current_head(repo, ticket):
-    return subprocess.check_output(["git", "--C", str(repo), "rev-parse", "--verify", "refs/heads/fleet/" + ticket], text=True).strip()
+    return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "--verify", "refs/heads/fleet/" + ticket], text=True).strip()
 
 
 def stage(repo, ticket, name, reason="", head=None):
     if name not in STAGES or (name in ("queued", "blocked") and not reason.strip()):
         raise ValueError("Invalid stage or missing reason")
-    if name == "complete":
-        current = current_head(repo, ticket)
-        if not head or head != current: raise ValueError("Completion requires current ticket head")
-        require_complete({"repo": str(repo), "ticket": ticket}, head)
     with locked(repo, ticket) as root:
         state = load(root)
+        if name == "complete":
+            if not head or head != current_head(repo, ticket): raise ValueError("Completion requires current ticket head")
+            check_complete(root, state, head)
+            if head != current_head(repo, ticket): raise ValueError("Ticket head changed")
         state.update(stage=name, reason=reason.strip(), completed_head=head if name == "complete" else None)
         write(root, state)
     pane = "ticket-" + hashlib.sha256((str(Path(repo).resolve()) + "\0" + ticket).encode()).hexdigest()[:16]
@@ -127,7 +128,9 @@ def update_task(repo, ticket, task, done, link, head=None):
             file_record(root, link)
         i = matches[0]
         lines[i] = re.sub(r"^(\s*- \[)[ xX](\])", lambda m: m.group(1) + ("x" if done else " ") + m.group(2), lines[i], count=1)
-        evidence = "[evidence](%s)" % link
+        target = (root / link).resolve()
+        relative = os.path.relpath(target, path.parent.resolve())
+        evidence = "[evidence](%s)" % quote(relative, safe="/.-_~")
         if evidence not in lines[i]:
             ending = "\n" if lines[i].endswith("\n") else ""
             lines[i] = lines[i].rstrip("\n") + " " + evidence + ending

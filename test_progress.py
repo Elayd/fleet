@@ -1,4 +1,6 @@
 import multiprocessing
+import subprocess
+from urllib.parse import unquote
 import tempfile
 import unittest
 from pathlib import Path
@@ -97,6 +99,35 @@ class ProgressTests(unittest.TestCase):
         with patch.object(ticket, 'HOME', self.root), patch.object(ticket, 'git', return_value=self.head), \
              patch.object(ticket, 'lanes', return_value=[published_row]):
             with self.assertRaises(ValueError): ticket.execute(SimpleNamespace(action='publication', ticket='T-1', confirmed=True, sha=self.head))
+
+    def test_real_ticket_branch_task_and_stage_completion(self):
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(self.repo), *args], text=True, stderr=subprocess.DEVNULL).strip()
+        git('init', '-q')
+        git('config', 'user.name', 'Fleet Test')
+        git('config', 'user.email', 'fleet@example.invalid')
+        git('commit', '--allow-empty', '-qm', 'initial')
+        git('branch', 'fleet/T-1')
+        self.head = git('rev-parse', 'refs/heads/fleet/T-1')
+        self.evidence()
+        progress.update_task(self.repo, 'T-1', 'T001', True, 'tests.log', head=self.head)
+        with patch.object(progress.publish, 'publish'):
+            progress.stage(self.repo, 'T-1', 'complete', head=self.head)
+            self.assertEqual(progress.load(self.workspace)['completed_head'], self.head)
+            git('commit', '--allow-empty', '-qm', 'next')
+            git('branch', '-f', 'fleet/T-1', 'HEAD')
+            with self.assertRaises(ValueError): progress.update_task(self.repo, 'T-1', 'T002', True, 'tests.log', head=self.head)
+            with self.assertRaises(ValueError): progress.stage(self.repo, 'T-1', 'complete', head=self.head)
+
+    def test_task_evidence_link_resolves_from_checklist(self):
+        self.evidence()
+        (self.workspace / 'test output.log').write_text('passed')
+        with patch.object(progress, 'current_head', return_value=self.head):
+            progress.update_task(self.repo, 'T-1', 'T001', True, 'test output.log', head=self.head)
+        line = next(line for line in self.tasks.read_text().splitlines() if 'T001' in line)
+        self.assertIn('[reference](ref.md)', line)
+        link = line.split('[evidence](', 1)[1].split(')', 1)[0]
+        self.assertEqual((self.tasks.parent / unquote(link)).resolve(), (self.workspace / 'test output.log').resolve())
 
     def test_completion_and_live_stage(self):
         with patch.object(progress.publish, 'publish') as published:
