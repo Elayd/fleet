@@ -18,6 +18,21 @@ def present(path):
     return path.exists() or path.is_symlink()
 
 
+def preserve_extra_files(existing, prepared):
+    # Copy user-added files without overwriting shipped files or following links.
+    for item in existing.iterdir():
+        target = prepared / item.name
+        if not present(target):
+            if item.is_symlink():
+                target.symlink_to(os.readlink(item))
+            elif item.is_dir():
+                shutil.copytree(item, target, symlinks=True)
+            elif item.is_file():
+                shutil.copy2(item, target)
+        elif item.is_dir() and not item.is_symlink() and target.is_dir() and not target.is_symlink():
+            preserve_extra_files(item, target)
+
+
 def install_skill(src, dest, replace=False):
     if not (src / "SKILL.md").is_file():
         raise FileNotFoundError(src / "SKILL.md")
@@ -39,6 +54,8 @@ def install_skill(src, dest, replace=False):
     with tempfile.TemporaryDirectory(dir=dest.parent) as stage:
         prepared = Path(stage) / "copy"
         shutil.copytree(src, prepared)
+        if dest.is_dir():
+            preserve_extra_files(dest, prepared)
         backup = None
         if present(dest):
             backup = Path(tempfile.mkdtemp(prefix="fleet-backup-", dir=dest.parent.parent)) / dest.name
@@ -69,7 +86,7 @@ def restore(home, codex, args):
     bindir.mkdir(parents=True, exist_ok=True)
     for name in MANIFEST["skills"]:
         src = (ROOT if name == "fleet" else SETUP) / "skills" / name
-        install_skill(src, codex / "skills" / name, args.update_fleet and name == "fleet")
+        install_skill(src, codex / "skills" / name, args.update_fleet and name in ("fleet", "review-kit"))
     for command, path in MANIFEST["commands"].items():
         link(ROOT / path, bindir / command)
     config = home / ".config/herdr/config.toml"
@@ -123,7 +140,7 @@ def restore(home, codex, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--update-fleet", action="store_true", help="back up and replace a differing Fleet skill")
+    parser.add_argument("--update-fleet", action="store_true", help="back up and upgrade differing Fleet and Review Kit skills")
     parser.add_argument("--plugins", action="store_true", help="ask Codex to add each listed plugin from its marketplace")
     parser.add_argument("--spec-kit", action="store_true", help="install Specify CLI from PyPI if missing")
     args = parser.parse_args()

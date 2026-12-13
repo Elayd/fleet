@@ -49,3 +49,36 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual((skills / "fleet/SKILL.md").read_text(), "new")
         self.assertEqual((skills / "humanizer/SKILL.md").read_text(), "local edits")
         self.assertEqual(config.read_text(), "custom")
+
+    def test_upgrades_both_skills_with_backups_and_custom_files(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        root = Path(temp)
+        home = root / "home"
+        codex = home / ".codex"
+        src = root / "checkout"
+        for name in ("fleet", "review-kit"):
+            source = src / name
+            source.mkdir(parents=True)
+            (source / "SKILL.md").write_text("new " + name)
+            dest = codex / "skills" / name
+            dest.mkdir(parents=True)
+            (dest / "SKILL.md").write_text("custom " + name)
+            (dest / "personal.txt").write_text("keep")
+            install.install_skill(source, dest, replace=True)
+            self.assertEqual((dest / "SKILL.md").read_text(), "new " + name)
+            self.assertEqual((dest / "personal.txt").read_text(), "keep")
+            backups = list(codex.glob("fleet-backup-*/" + name + "/SKILL.md"))
+            self.assertEqual([p.read_text() for p in backups], ["custom " + name])
+
+    def test_restore_upgrades_review_kit_when_requested(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        home = Path(temp) / "home"
+        codex = home / ".codex"
+        dest = codex / "skills/review-kit"
+        dest.mkdir(parents=True)
+        (dest / "SKILL.md").write_text("local review")
+        args = argparse.Namespace(update_fleet=True, plugins=False, spec_kit=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            install.restore(home, codex, args)
+        self.assertEqual((dest / "SKILL.md").read_text(), (install.SETUP / "skills/review-kit/SKILL.md").read_text())
+        self.assertEqual([p.read_text() for p in codex.glob("fleet-backup-*/review-kit/SKILL.md")], ["local review"])
