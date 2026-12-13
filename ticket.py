@@ -11,6 +11,8 @@ import subprocess
 import sys
 import tempfile
 
+import progress
+
 HOME = Path(os.environ.get("FLEET_TICKET_HOME", "~/.local/state/fleet/tickets")).expanduser().resolve()
 LANE = Path(__file__).resolve().with_name("lane.py")
 
@@ -68,6 +70,7 @@ def execute(args):
         profile = json.loads(Path(args.profile).read_text()) if args.profile else {}
         require(isinstance(profile, dict) and set(profile) <= {"image","cpus","memory","network"},
                 "Invalid profile")
+        progress.init(repo, key)
         state = dict(ticket=key, repo=repo, base=base, profile=profile, spec=read_input(),
                      review="", approved=False)
     else:
@@ -85,7 +88,9 @@ def execute(args):
         elif action == "start":
             require(args.read_only or (state["approved"] and state["digest"] == digest(state)),
                     "Writable work requires approval of this reviewed specification")
-            mode = ["--read-only"] if args.read_only else ["--approval", str(path)]
+            mode = ["--read-only"] if args.read_only else []
+            if state.get("approved"):
+                mode.extend(["--approval", str(path)])
             if state["profile"]:
                 profile = HOME / (key + ".profile")
                 save(profile, state["profile"])
@@ -101,7 +106,10 @@ def execute(args):
                     "Resolve unfinished lanes first")
             require(any(r["read_only"] and r.get("verified") and r.get("head") == head
                         for r in rows), "Verify this exact ticket head first")
+            progress.require_complete(state, head)
             state["publication_approved_sha"] = head
+    if action in ("draft", "review", "approve"):
+        progress.approval_artifacts(state)
     save(path, state)
     return state
 

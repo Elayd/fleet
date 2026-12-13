@@ -181,6 +181,11 @@ def _rows(data, width):
         else:
             label = title if title and lane["id"] not in title else "Orchestrator"
         yield _pair(f"{mark} {label}", status.replace("_", " "), width), tone
+        stage = _clean(lane.get("stage"))
+        reason = _clean(lane.get("reason"))
+        if stage or reason:
+            for line in _wrap(" · ".join(filter(None, (stage, reason))), width - 4):
+                yield "    " + line, "muted"
 
     def items(title, key, empty, marker, tone):
         yield from section(title)

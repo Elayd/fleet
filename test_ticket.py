@@ -12,6 +12,7 @@ class TicketTests(unittest.TestCase):
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.object(ticket, "HOME", self.home))
+        self.enterContext(patch.object(ticket.progress, "WORKSPACES", self.home / "workspaces"))
         self.git = self.enterContext(patch.object(ticket, "git"))
         self.git.side_effect = lambda repo, *args: repo if "--show-toplevel" in args else "a"*40
         self.lanes = self.enterContext(patch.object(ticket, "lanes"))
@@ -46,4 +47,8 @@ class TicketTests(unittest.TestCase):
         for decision, ref in [(False, sha), (True, "b"*40)]:
             with self.assertRaises(ValueError):
                 self.call("publication", confirmed=decision, sha=ref)
-        self.assertEqual(self.call("publication", confirmed=True, sha=sha)["publication_approved_sha"], sha)
+        with self.assertRaises(ValueError):
+            self.call("publication", confirmed=True, sha=sha)
+        with patch.object(ticket.progress, "require_complete") as gate:
+            self.assertEqual(self.call("publication", confirmed=True, sha=sha)["publication_approved_sha"], sha)
+            gate.assert_called_once()
