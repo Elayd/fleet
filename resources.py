@@ -1,6 +1,7 @@
 """Host resource admission for Fleet jobs."""
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,7 +17,38 @@ def memory_bytes(value):
 def _command(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL).strip()
 
-def measure():
+def docker_other_memory(rows):
+    """Measure running containers other than lanes already charged by reservation."""
+    ids = _command("docker", "ps", "-q", "--no-trunc").splitlines()
+    if not ids:
+        return 0
+    owned = {r["id"]: r.get("container", "fleet-" + r["id"]) for r in rows if r["status"] in ACTIVE}
+    other = []
+    for cid in ids:
+        label = _command("docker", "inspect", "-f", '{{index .Config.Labels "dev.fleet.lane"}}', cid)
+        name = _command("docker", "inspect", "-f", "{{.Name}}", cid).lstrip("/")
+        if owned.get(label) != name:
+            other.append(cid)
+    if not other:
+        return 0
+    stats = _command("docker", "stats", "--no-stream", "--format", "{{json .}}", *other)
+    lines = stats.splitlines()
+    if len(lines) != len(other):
+        raise ValueError("Incomplete Docker memory statistics")
+    total = 0
+    for line in lines:
+        usage = json.loads(line)["MemUsage"].split("/")[0].strip()
+        match = re.fullmatch(r"([0-9.]+)\s*([KMGT]?i?B)", usage, re.I)
+        if not match:
+            raise ValueError("Invalid Docker memory statistics")
+        unit = match.group(2).lower()
+        power = {"b": 0, "kb": 1, "kib": 1, "mb": 2, "mib": 2,
+                 "gb": 3, "gib": 3, "tb": 4, "tib": 4}[unit]
+        total += float(match.group(1)) * (1024 if "i" in unit else 1000) ** power
+    return total
+
+
+def measure(rows=()):
     disk = shutil.disk_usage(Path.home()).free / GIB
     try:
         pressure = _command("memory_pressure")
@@ -29,8 +61,8 @@ def measure():
         except (OSError, IndexError, ValueError):
             elevated = True
     try:
-        docker_memory = int(_command("docker", "info", "--format", "{{.MemTotal}}")) / GIB
-    except (OSError, subprocess.SubprocessError, ValueError):
+        docker_memory = (int(_command("docker", "info", "--format", "{{.MemTotal}}")) - docker_other_memory(rows)) / GIB
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
         docker_memory = 0
     try:
         cpu = sum(float(v.replace(",", ".")) for v in _command("ps", "-A", "-o", "%cpu=").split()) / (os.cpu_count() or 1)
@@ -46,8 +78,8 @@ def cpu_duration(path, cpu, now=None):
         data = {}
     threshold = float(os.environ.get("FLEET_MAX_CPU_PERCENT", "85"))
     # A gap in sampling cannot establish sustained pressure.
-    start = data.get("start", now) if cpu > threshold and now - data.get("last", 0) <= 5 else now
-    path.write_text(json.dumps({"start": start, "last": now}))
+    start = data.get("start", now) if cpu > threshold and data.get("high") and 0 <= now - data.get("last", 0) <= 5 else now
+    path.write_text(json.dumps({"start": start, "last": now, "high": cpu > threshold}))
     return now - start if cpu > threshold else 0
 
 def reasons(rows, candidate, duration, snapshot=None, slot_memory=0):

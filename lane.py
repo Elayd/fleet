@@ -240,12 +240,20 @@ def slot_memory():
 
 
 def admission(rows, row):
-    snapshot = resources.measure()
+    snapshot = resources.measure(rows)
     duration = resources.cpu_duration(HOME / "cpu-pressure.state", snapshot["cpu"])
     reasons = resources.reasons(rows, row, duration, snapshot, slot_memory())
     if available(rows) <= 0:
         reasons.insert(0, "worker slots full")
     return reasons
+
+
+def record_cpu(cpu):
+    if cpu is None:
+        return
+    HOME.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with lock():
+        resources.cpu_duration(HOME / "cpu-pressure.state", cpu)
 
 
 def monitor():
@@ -266,8 +274,24 @@ def ensure_monitor():
 
 def reconcile():
     for row in records():
-        if row["status"] in {"starting", "stopping", "integrating"}:
-            save(row, "failed", error="Interrupted operation; inspect retained resources before retry")
+        if row["status"] in {"starting", "stopping", "running", "integrating"}:
+            try:
+                cid = owned(row)
+                state = docker("inspect", "-f", "{{.State.Running}}", cid) if cid else "false"
+                require(state in ("true", "false"), "Unknown container state")
+                running = state == "true"
+            except (ValueError, OSError):
+                # Docker or ownership is uncertain: retain the reservation.
+                continue
+            if row["status"] == "starting" and running:
+                save(row, "running", error=None)
+            elif row["status"] == "stopping" and running:
+                # Keep the reservation until an explicit retry can stop it.
+                continue
+            elif row["status"] == "integrating" and running:
+                continue
+            elif row["status"] != "running" or not running:
+                save(row, "failed", error="Interrupted or stopped container; retained for inspection")
         elif row["status"] == "cleaning":
             try:
                 cleanup(row)
@@ -276,6 +300,7 @@ def reconcile():
 
 
 def schedule():
+    reconcile()
     rows = records()
     for row in rows:
         if row["status"] != "queued":
