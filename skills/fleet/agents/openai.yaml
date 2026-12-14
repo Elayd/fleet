@@ -1,0 +1,3 @@
+interface:
+  display_name: "Fleet"
+  short_description: "Delegate each task to a fresh agent and review results"
